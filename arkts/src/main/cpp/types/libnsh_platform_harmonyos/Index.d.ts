@@ -580,7 +580,10 @@ export interface WebSettings {
 /** Returns compiled enhancements intersected with the running system API level. */
 export declare function getCapabilities(): NshCapabilities
 
-/** Installs the optional HiLog logger for a development host. */
+/**
+  * Prepares HiLog options and the Rust panic hook without prematurely latching
+  * the rolling file logger before `NshSurface::new` supplies the logs directory.
+  */
 export declare function initLogging(): void
 
 export declare function nshAbilityResult(sessionId: number, requestId: number, ok: boolean, payload?: string | undefined | null, code?: number | undefined | null, message?: string | undefined | null): void

@@ -196,42 +196,16 @@ impl nsh_engine::Assets for Assets {
 }
 type Clients = Vec<Weak<DevClient>>;
 static CLIENTS: LazyLock<Mutex<Clients>> = LazyLock::new(Mutex::default);
-struct Logger;
-impl log::Log for Logger {
-    fn enabled(&self, m: &log::Metadata<'_>) -> bool {
-        m.target().starts_with("nsh") || m.target() == "js" || m.level() <= log::Level::Warn
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        let message = record.args().to_string();
-        let clients = {
-            let mut clients = CLIENTS.lock().unwrap();
-            clients.retain(|c| c.strong_count() > 0);
-            clients.iter().filter_map(Weak::upgrade).collect::<Vec<_>>()
-        };
-        for client in clients {
-            client.log(record.level().into(), record.target(), &message);
-        }
-        let line = format!("{}: {message}", record.target());
-        match record.level() {
-            log::Level::Error => ohos_hilog_binding::error(line),
-            log::Level::Warn => ohos_hilog_binding::warn(line),
-            log::Level::Info => ohos_hilog_binding::info(line),
-            _ => ohos_hilog_binding::debug(line),
-        }
-    }
-    fn flush(&self) {}
-}
-pub(crate) fn init_logging() {
-    ohos_hilog_binding::set_global_options(ohos_hilog_binding::LogOptions {
-        domain: 0,
-        tag: "nsh",
-    });
-    static LOGGER: Logger = Logger;
-    if log::set_logger(&LOGGER).is_ok() {
-        log::set_max_level(log::LevelFilter::Info);
+
+pub(crate) fn forward_log(record: &log::Record<'_>) {
+    let message = record.args().to_string();
+    let clients = {
+        let mut clients = CLIENTS.lock().unwrap_or_else(|e| e.into_inner());
+        clients.retain(|c| c.strong_count() > 0);
+        clients.iter().filter_map(Weak::upgrade).collect::<Vec<_>>()
+    };
+    for client in clients {
+        client.log(record.level().into(), record.target(), &message);
     }
 }
 fn error(e: impl std::fmt::Display) -> Error {
