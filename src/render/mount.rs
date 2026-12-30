@@ -2547,12 +2547,12 @@ impl Mounter {
             icon: None,
             items: Vec::new(),
         });
-        let mut custom = target.interaction.selection_menu();
+        let mut custom = target.interaction.context_menu();
         if custom.is_empty() {
             let mut ancestor = target.parent_node.borrow().upgrade();
             while let Some(node) = ancestor {
                 if node.interaction.selectable_view() {
-                    let menu = node.interaction.selection_menu();
+                    let menu = node.interaction.context_menu();
                     if !menu.is_empty() {
                         custom = menu;
                         break;
@@ -4164,6 +4164,7 @@ impl Mounter {
                                 *request,
                             )?;
                         }
+                        _ => {}
                     },
                     // Appearance and direction also reach native controls and SDK subtrees.
                     MountItem::Appearance { appearance } => {
@@ -4215,6 +4216,8 @@ impl Mounter {
                             node.restore_style()?;
                         }
                     }
+                    MountItem::FrameFrom { .. } => {}
+                    _ => {}
                 }
                 Ok(())
             })();

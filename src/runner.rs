@@ -2641,8 +2641,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         assert!(version_req_needs_retarget("0.10", &target));
         assert!(version_req_needs_retarget("^0.7.2", &target));
         assert!(version_req_needs_retarget("~0.10.1", &target));
-        assert!(!version_req_needs_retarget("0.11", &target));
-        assert!(!version_req_needs_retarget("^0.11.0", &target));
+        assert!(!version_req_needs_retarget("0.12", &target));
+        assert!(!version_req_needs_retarget("^0.12.0", &target));
         assert!(!version_req_needs_retarget(">=0.7", &target));
         assert!(!version_req_needs_retarget("*", &target));
 
@@ -2660,7 +2660,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         ));
         assert!(!package_needs_retarget(
             &serde_json::json!({
-                "dependencies": [{ "name": "nsh-core", "req": "^0.11", "kind": null, "path": null }]
+                "dependencies": [{ "name": "nsh-core", "req": "^0.12", "kind": null, "path": null }]
             }),
             &target,
         ));
@@ -2711,7 +2711,10 @@ serde = "1"
 
         let generated = fs::read_to_string(expected_dir.join("Cargo.toml")).unwrap();
         assert!(
-            generated.contains("version = \"0.11\", package = \"nsh-core\""),
+            generated.contains(&format!(
+                "version = \"{}\", package = \"nsh-core\"",
+                target_nsh_minor()
+            )),
             "generated:\n{generated}"
         );
         assert!(
@@ -3140,7 +3143,10 @@ mod review79 {
             fs::write(dir.join("src/lib.rs"), "").unwrap();
             fs::write(
                 dir.join("Cargo.toml"),
-                "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nnsh-core = \"0.11\"\n",
+                format!(
+                    "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nnsh-core = \"{}\"\n",
+                    target_nsh_minor()
+                ),
             )
             .unwrap();
             fs::write(
@@ -3206,7 +3212,10 @@ other = { git = "https://example.invalid/other.git", rev = "abc123" }
         .unwrap();
         fixture.workspace_copy();
         let pkg = fixture.effective_package();
-        assert_eq!(pkg["dependencies"][0]["req"], "^0.11");
+        assert_eq!(
+            pkg["dependencies"][0]["req"],
+            format!("^{}", target_nsh_minor())
+        );
     }
 
     #[test]

@@ -630,9 +630,10 @@ mod tests {
         ));
         assert!(after_destroy.propagate);
 
-        // Over a non-listener after A is gone, nothing is dispatched and propagation stays true.
+        // In NSH 0.12, the replacement observer (`B`) stays latched for the rest of
+        // the gesture while alive (still propagating), and releases once destroyed.
         let non_listener = node(30);
-        let after_empty = router.route(
+        let while_b_alive = router.route(
             AxisInput {
                 key: key(4, 12.0, 0.0),
                 time_ms: 58.0,
@@ -646,6 +647,27 @@ mod tests {
             },
             &[non_listener],
             |&id| id != 10,
+        );
+        assert!(matches!(
+            while_b_alive.dispatch,
+            Some(AxisDispatch::Wheel { target: 20, .. })
+        ));
+        assert!(while_b_alive.propagate);
+
+        let after_empty = router.route(
+            AxisInput {
+                key: key(5, 12.0, 0.0),
+                time_ms: 74.0,
+                action: AxisAction::Update,
+                is_mouse: false,
+                vx: 12.0,
+                vy: 0.0,
+                pinch_scale: None,
+                modifiers: Modifiers::default(),
+                scale: 2.0,
+            },
+            &[non_listener],
+            |&id| id != 10 && id != 20,
         );
         assert_eq!(after_empty.dispatch, None);
         assert!(after_empty.propagate);

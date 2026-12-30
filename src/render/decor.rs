@@ -1031,6 +1031,15 @@ pub(crate) fn gradient(g: &Gradient, size: Size) -> Brush {
 }
 
 fn radii(circle: bool, size: GradientSize, cx: f32, cy: f32, w: f32, h: f32) -> (f32, f32) {
+    if let GradientSize::Radii { x, y } = size {
+        let rx = x
+            .to_points(nsh_core::Points(w).into(), nsh_core::Points(16.0))
+            .0;
+        let ry = y
+            .to_points(nsh_core::Points(h).into(), nsh_core::Points(16.0))
+            .0;
+        return if circle { (rx, rx) } else { (rx, ry) };
+    }
     let near = (cx.abs().min((w - cx).abs()), cy.abs().min((h - cy).abs()));
     let far = (cx.abs().max((w - cx).abs()), cy.abs().max((h - cy).abs()));
     if circle {
@@ -1039,6 +1048,7 @@ fn radii(circle: bool, size: GradientSize, cx: f32, cy: f32, w: f32, h: f32) -> 
             GradientSize::FarthestSide => far.0.max(far.1),
             GradientSize::ClosestCorner => near.0.hypot(near.1),
             GradientSize::FarthestCorner => far.0.hypot(far.1),
+            GradientSize::Radii { .. } => unreachable!(),
         };
         (r, r)
     } else {
@@ -1053,6 +1063,7 @@ fn radii(circle: bool, size: GradientSize, cx: f32, cy: f32, w: f32, h: f32) -> 
                 far.0 * std::f32::consts::SQRT_2,
                 far.1 * std::f32::consts::SQRT_2,
             ),
+            GradientSize::Radii { .. } => unreachable!(),
         }
     }
 }
