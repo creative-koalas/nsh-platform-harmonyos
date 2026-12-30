@@ -2106,6 +2106,22 @@ fn validate_platform_providers(
             );
         }
     }
+    for (idx, spec) in harmonyos.ability_hooks.iter().enumerate() {
+        let key_path = format!("harmonyos.abilityHooks[{idx}]");
+        let (module_path, _) = split_provider_specifier(spec);
+        if runtime_os == RuntimeOs::OpenHarmony && module_path.starts_with("@hms.") {
+            bail!(
+                "{key_path}: HMS kit specifier `{spec}` cannot be used with `--runtime-os openharmony`"
+            );
+        }
+        if let Some(pkg) = provider_ohpm_package(module_path)
+            && !harmonyos.dependencies.contains_key(&pkg)
+        {
+            bail!(
+                "{key_path}: package `{pkg}` (from `{spec}`) is not declared in `harmonyos.dependencies`"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -2421,6 +2437,12 @@ pub(crate) fn write(
     } else {
         ""
     };
+    let (
+        ability_hook_imports,
+        on_ability_hooks_create,
+        on_ability_hooks_new_want,
+        ability_hook_methods,
+    ) = render_entry_ability_hooks(&config.harmonyos.ability_hooks);
 
     let substitutions = [
         ("{{bundleName}}", json_text(&config.id)),
@@ -2439,6 +2461,10 @@ pub(crate) fn write(
         ("{{prepareWebEngine}}", prepare_web_engine.to_owned()),
         ("{{pushAbilityImport}}", push_ability_import.to_owned()),
         ("{{onPushAbilityCreate}}", on_push_ability_create.to_owned()),
+        ("{{abilityHookImports}}", ability_hook_imports),
+        ("{{onAbilityHooksCreate}}", on_ability_hooks_create),
+        ("{{onAbilityHooksNewWant}}", on_ability_hooks_new_want),
+        ("{{abilityHookMethods}}", ability_hook_methods),
         ("{{bundleResource}}", bundle_resource.to_owned()),
         ("{{abilities}}", abilities),
         ("{{moduleExtras}}", module_extras),
@@ -3557,6 +3583,35 @@ fn format_provider_import(local_ident: &str, spec: &str) -> String {
         Some(export) => format!("import {{ {export} as {local_ident} }} from \"{escaped}\";\n"),
         None => format!("import {local_ident} from \"{escaped}\";\n"),
     }
+}
+
+fn render_entry_ability_hooks(hooks: &[String]) -> (String, String, String, String) {
+    if hooks.is_empty() {
+        return (String::new(), String::new(), String::new(), String::new());
+    }
+    let mut imports =
+        String::from("\nimport * as nshNative from \"libnsh_platform_harmonyos.so\";");
+    let mut on_create = String::new();
+    let mut on_new_want = String::new();
+    let mut on_foreground = String::new();
+    let mut on_background = String::new();
+    let mut on_destroy = String::new();
+    for (idx, spec) in hooks.iter().enumerate() {
+        let ident = format!("abilityHook{idx}");
+        imports.push('\n');
+        imports.push_str(format_provider_import(&ident, spec).trim_end_matches('\n'));
+        on_create.push_str(&format!(
+            "\n    {ident}.onCreate?.(this.context, want, nshNative);"
+        ));
+        on_new_want.push_str(&format!("\n    {ident}.onNewWant?.(want);"));
+        on_foreground.push_str(&format!("    {ident}.onForeground?.();\n"));
+        on_background.push_str(&format!("    {ident}.onBackground?.();\n"));
+        on_destroy.push_str(&format!("    {ident}.onDestroy?.();\n"));
+    }
+    let methods = format!(
+        "\n\n  onForeground(): void {{\n{on_foreground}  }}\n\n  onBackground(): void {{\n{on_background}  }}\n\n  onDestroy(): void {{\n{on_destroy}  }}"
+    );
+    (imports, on_create, on_new_want, methods)
 }
 
 /// Renders `entry/src/main/ets/entryabilitystage/EntryAbilityStage.ets` when
@@ -7945,6 +8000,149 @@ mod tests {
         assert!(
             crate_idx < app_all_idx && app_all_idx < app_slot_idx,
             "unexpected provider registration order:\n{stage}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn renders_and_validates_ability_hooks_in_entry_ability() {
+        let (imports, on_create, on_new_want, methods) = render_entry_ability_hooks(&[]);
+        assert!(
+            imports.is_empty()
+                && on_create.is_empty()
+                && on_new_want.is_empty()
+                && methods.is_empty()
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "nsh-harmonyos-ability-hooks-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let app_root = dir.join("app");
+        let har_dir = app_root.join("plugins-har");
+        let build_dir = dir.join("build");
+        let out_dir = dir.join("out");
+        let lib_file = dir.join("libnsh_platform_harmonyos.so");
+        fs::create_dir_all(&har_dir).unwrap();
+        fs::create_dir_all(&build_dir).unwrap();
+        fs::write(build_dir.join("bundle.js"), "console.log('hi');").unwrap();
+        fs::write(&lib_file, b"\x7fELF").unwrap();
+        fs::write(
+            har_dir.join("oh-package.json5"),
+            "{\n  \"name\": \"@example/ohos-plugins\",\n  \"version\": \"1.0.0\",\n  \"main\": \"Index.ets\"\n}\n",
+        )
+        .unwrap();
+        fs::write(har_dir.join("Index.ets"), "export default {};\n").unwrap();
+
+        let missing_dep = AppConfig::from_json(
+            &app_root,
+            &json!({
+                "name": "HooksMissingDep",
+                "id": "com.example.hooks.missing",
+                "harmonyos": {
+                    "abilityHooks": ["@example/ohos-plugins"]
+                }
+            }),
+        )
+        .unwrap();
+        let err = validate_platform_providers(&missing_dep.harmonyos, RuntimeOs::HarmonyOs)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("harmonyos.abilityHooks[0]") && err.contains("@example/ohos-plugins"),
+            "{err}"
+        );
+
+        let hms_hook = AppConfig::from_json(
+            &app_root,
+            &json!({
+                "name": "HooksHms",
+                "id": "com.example.hooks.hms",
+                "harmonyos": {
+                    "abilityHooks": ["@hms.core.push.pushService#hook"]
+                }
+            }),
+        )
+        .unwrap();
+        let err = validate_platform_providers(&hms_hook.harmonyos, RuntimeOs::OpenHarmony)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("harmonyos.abilityHooks[0]") && err.contains("--runtime-os openharmony"),
+            "{err}"
+        );
+
+        let cfg = AppConfig::from_json(
+            &app_root,
+            &json!({
+                "name": "HooksApp",
+                "id": "com.example.hooks.app",
+                "harmonyos": {
+                    "dependencies": {
+                        "@example/ohos-plugins": "file:plugins-har"
+                    },
+                    "abilityHooks": [
+                        "@example/ohos-plugins",
+                        "@example/ohos-plugins#secondary"
+                    ]
+                }
+            }),
+        )
+        .unwrap();
+        let contents = Contents {
+            arch: Arch::Arm64,
+            library: &lib_file,
+            build: &build_dir,
+            release: true,
+            runtime_os: RuntimeOs::HarmonyOs,
+            min_api: ApiLevel::Api23,
+            compile_api: 23,
+            host_features: HostFeatures::none(),
+        };
+        write(&out_dir, &cfg, &contents).unwrap();
+        let entry_ability = fs::read_to_string(join_all(
+            &out_dir,
+            [
+                "entry",
+                "src",
+                "main",
+                "ets",
+                "entryability",
+                "EntryAbility.ets",
+            ],
+        ))
+        .unwrap();
+        assert!(
+            entry_ability.contains("import * as nshNative from \"libnsh_platform_harmonyos.so\";"),
+            "{entry_ability}"
+        );
+        assert!(
+            entry_ability.contains("import abilityHook0 from \"@example/ohos-plugins\";"),
+            "{entry_ability}"
+        );
+        assert!(
+            entry_ability
+                .contains("import { secondary as abilityHook1 } from \"@example/ohos-plugins\";"),
+            "{entry_ability}"
+        );
+        assert!(
+            entry_ability.contains("abilityHook0.onCreate?.(this.context, want, nshNative);"),
+            "{entry_ability}"
+        );
+        assert!(
+            entry_ability.contains("abilityHook1.onNewWant?.(want);"),
+            "{entry_ability}"
+        );
+        assert!(
+            entry_ability.contains("onForeground(): void {")
+                && entry_ability.contains("abilityHook0.onForeground?.();")
+                && entry_ability.contains("onBackground(): void {")
+                && entry_ability.contains("abilityHook0.onBackground?.();")
+                && entry_ability.contains("onDestroy(): void {")
+                && entry_ability.contains("abilityHook1.onDestroy?.();"),
+            "{entry_ability}"
         );
 
         let _ = fs::remove_dir_all(&dir);

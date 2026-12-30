@@ -173,6 +173,10 @@ pub(crate) struct HarmonyMeta {
     pub(crate) ability_sources: BTreeMap<String, PathBuf>,
     /// External HAR / SDK provider modules for share, trash, speech, tray, and push.
     pub(crate) providers: PlatformProviders,
+    /// External HAR / SDK lifecycle hook specifiers (`"pkg"` or `"pkg#exportName"`)
+    /// invoked from generated `EntryAbility` (`onCreate`, `onNewWant`, `onForeground`,
+    /// `onBackground`, `onDestroy`).
+    pub(crate) ability_hooks: Vec<String>,
 }
 
 impl HarmonyMeta {
@@ -745,6 +749,11 @@ impl ModuleMeta {
                 app.providers.crate_slots.insert(slot.to_owned());
             }
         }
+        for hook in &self.meta.ability_hooks {
+            if !app.ability_hooks.contains(hook) {
+                app.ability_hooks.push(hook.clone());
+            }
+        }
         if app.query_schemes.len() > 50 {
             bail!(
                 "harmonyos.querySchemes has {} entries (HarmonyOS allows at most 50)",
@@ -777,6 +786,7 @@ impl ModuleMeta {
                 "dependencies" => self.merge_dependencies(owner, dir, at, value, is_app)?,
                 "strings" => self.merge_strings(owner, at, value, is_app)?,
                 "provider" | "providers" => self.merge_providers(owner, at, key, value)?,
+                "abilityHooks" => self.merge_ability_hooks(owner, at, value)?,
                 "launchScreen" if is_app => {}
                 _ => warnings.push(format!(
                     "{owner}: {at} `harmonyos.{key}` is not something this nsh-platform-harmonyos reads: left out"
@@ -828,6 +838,23 @@ impl ModuleMeta {
                         second: owner.to_owned(),
                     });
                 }
+            }
+        }
+        Ok(())
+    }
+
+    fn merge_ability_hooks(&mut self, owner: &str, at: &str, value: &Value) -> anyhow::Result<()> {
+        let list = value
+            .as_array()
+            .with_context(|| format!("{owner}: {at} `harmonyos.abilityHooks` must be an array"))?;
+        for item in list {
+            let raw = item.as_str().with_context(|| {
+                format!("{owner}: {at} `harmonyos.abilityHooks` entries must be strings")
+            })?;
+            let spec = validate_provider_specifier(raw)
+                .with_context(|| format!("{owner}: {at} `harmonyos.abilityHooks`"))?;
+            if !self.meta.ability_hooks.contains(&spec) {
+                self.meta.ability_hooks.push(spec);
             }
         }
         Ok(())
@@ -3085,5 +3112,64 @@ querySchemes = ["ShouldNotMerge"]
             .unwrap();
         assert_eq!(loc.reason.as_deref(), Some("Track route."));
         assert!(custom.clashes.is_empty());
+    }
+
+    #[test]
+    fn merges_and_deduplicates_ability_hooks_from_app_and_crates() {
+        let mut app = HarmonyMeta::from_app_json(
+            Path::new("/work/app"),
+            &json!({
+                "harmonyos": {
+                    "abilityHooks": [
+                        "@example/ohos-plugins",
+                        "@example/ohos-plugins#default",
+                        "@acme/analytics#hook"
+                    ]
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            app.ability_hooks,
+            vec![
+                "@example/ohos-plugins".to_owned(),
+                "@acme/analytics#hook".to_owned(),
+            ]
+        );
+
+        let (crates, warnings) = ModuleMeta::from_metadata(&metadata(&[(
+            "crate-a",
+            "/work/crate-a/Cargo.toml",
+            json!({
+                "nsh": {
+                    "harmonyos": {
+                        "abilityHooks": [
+                            "@example/ohos-plugins",
+                            "@crate/lifecycle#entry"
+                        ]
+                    }
+                }
+            }),
+            &[],
+        )]))
+        .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        crates.apply(&mut app).unwrap();
+        assert_eq!(
+            app.ability_hooks,
+            vec![
+                "@example/ohos-plugins".to_owned(),
+                "@acme/analytics#hook".to_owned(),
+                "@crate/lifecycle#entry".to_owned(),
+            ]
+        );
+
+        assert!(
+            HarmonyMeta::from_app_json(
+                Path::new("/work/app"),
+                &json!({ "harmonyos": { "abilityHooks": ["@nsh/harmonyos"] } })
+            )
+            .is_err()
+        );
     }
 }
